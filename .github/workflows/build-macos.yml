@@ -1,15 +1,18 @@
 name: build-macos
 
-# Compile ORADAZ pour macOS via runner hebergé par GitHub.
-# Lancement manuel (onglet Actions -> build-macos -> Run workflow), ou a chaque tag.
+# Compile ORADAZ pour macOS et publie une Release.
+# Déclenché par sync-upstream (nouveau commit ANSSI), à la main, ou à chaque tag v*.
 on:
   workflow_dispatch:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: write   # création de la release
+
 jobs:
   build:
-    runs-on: macos-latest          # Apple Silicon, Xcode + clang preinstalls
+    runs-on: macos-latest          # Apple Silicon, Xcode + clang préinstallés
     steps:
       - uses: actions/checkout@v4
 
@@ -46,9 +49,42 @@ jobs:
           ./oradaz --version
           ./oradaz --help > /dev/null
 
+      - name: Version + paquet
+        id: meta
+        run: |
+          # Version ANSSI = première entrée du CHANGELOG (Cargo.toml reste figé à 3.0.0)
+          ver=$(grep -m1 -oE '^## \[[^]]+\]' .github/CHANGELOG.md | tr -d '#[] ')
+          sha=$(git rev-parse --short HEAD)
+          tag="macos-${ver}-${sha}"
+          pkg="oradaz-${ver}-macos-universal.tar.gz"
+          tar -czf "$pkg" oradaz config-oradaz.xml      # tar garde le bit exécutable
+          shasum -a 256 "$pkg" > "$pkg.sha256"
+          # Notes = section du CHANGELOG pour cette version
+          awk '/^## \[/{n++} n==1' .github/CHANGELOG.md > notes.md
+          printf '\n---\nBuild macOS universel (arm64 + x86_64) de ANSSI-FR/ORADAZ@%s.\nBinaire non signé : `xattr -d com.apple.quarantine oradaz` après extraction.\n' "$sha" >> notes.md
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "pkg=$pkg" >> "$GITHUB_OUTPUT"
+
       - uses: actions/upload-artifact@v4
         with:
           name: oradaz-macos-universal
           path: |
-            oradaz
-            config-oradaz.xml
+            ${{ steps.meta.outputs.pkg }}
+            ${{ steps.meta.outputs.pkg }}.sha256
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag='${{ steps.meta.outputs.tag }}'
+          pkg='${{ steps.meta.outputs.pkg }}'
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$pkg" "$pkg.sha256" --clobber
+          else
+            gh release create "$tag" "$pkg" "$pkg.sha256" \
+              --target "$GITHUB_SHA" \
+              --title "ORADAZ ${{ steps.meta.outputs.ver }} (macOS universal)" \
+              --notes-file notes.md \
+              --latest
+          fi

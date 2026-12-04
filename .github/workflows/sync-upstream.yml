@@ -1,0 +1,29 @@
+name: sync-upstream
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"   # toutes les 6h
+  workflow_dispatch:
+  
+ permissions:
+   contents: write   # merge dans main
+   actions: write    # lancer build-macos
+
+jobs:
+   sync:
+     runs-on: ubuntu-latest
+     steps:
+       - name: Merge upstream (ANSSI-FR/ORADAZ)
+         id: sync
+         env:
+           GH_TOKEN: ${{ github.token }}
+         run: |
+           res=$(gh api -X POST repos/${{ github.repository }}/merge-upstream -f branch=main)
+           echo "$res"
+           echo "type=$(jq -r .merge_type <<<"$res")" >> "$GITHUB_OUTPUT"
+
+       - name: Lancer le build macOS
+         if: steps.sync.outputs.type != 'none'
+         env:
+           GH_TOKEN: ${{ github.token }}
+         run: gh workflow run build-macos.yml --repo ${{ github.repository }} --ref main
